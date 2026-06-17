@@ -26,7 +26,7 @@
       <el-container class="main-container">
         <el-aside width="320px" class="aside-container">
           <div class="section-title">
-            <el-icon><DataAnalysis /></el-icon>
+            <span style="font-size: 16px;">📊</span>
             数据模型
           </div>
 
@@ -299,6 +299,10 @@
                             <el-icon><Monitor /></el-icon>
                             前端分页
                           </el-radio-button>
+                          <el-radio-button value="stream">
+                            <el-icon><Connection /></el-icon>
+                            流式订阅
+                          </el-radio-button>
                           <el-radio-button value="server">
                             <el-icon><Cpu /></el-icon>
                             后端分页
@@ -310,6 +314,14 @@
                           :min="1"
                           :max="10000"
                           size="default"
+                        />
+                        <el-input-number
+                          v-if="paginationMode === 'stream'"
+                          v-model="generateCount"
+                          :min="1"
+                          :max="1000000"
+                          size="default"
+                          placeholder="总数据量"
                         />
                         <el-input-number
                           v-if="paginationMode === 'server'"
@@ -327,9 +339,13 @@
                           size="default"
                           placeholder="每页条数"
                         />
-                        <el-button type="primary" @click="generateData" :loading="generating">
+                        <el-button type="primary" @click="generateData" :loading="generating" :disabled="streamActive">
                           <el-icon><Refresh /></el-icon>
-                          {{ paginationMode === 'client' ? '生成数据' : '开始预览' }}
+                          {{ streamActive ? '接收中...' : (paginationMode === 'client' || paginationMode === 'stream' ? '生成数据' : '开始预览') }}
+                        </el-button>
+                        <el-button type="danger" @click="cancelStreamTask" v-if="streamActive">
+                          <el-icon><Close /></el-icon>
+                          取消生成
                         </el-button>
                         <el-button
                           type="success"
@@ -367,6 +383,46 @@
                   </el-alert>
 
                   <el-alert
+                    v-if="paginationMode === 'stream'"
+                    type="success"
+                    :closable="false"
+                    show-icon
+                    class="performance-alert"
+                  >
+                    <template #title>
+                      流式订阅模式
+                    </template>
+                    <template #default>
+                      使用 Server-Sent Events 渐进式接收数据，边生成边展示，无需等待全部完成。支持百万级数据量，可随时取消。
+                    </template>
+                  </el-alert>
+
+                  <div v-if="paginationMode === 'stream' && streamActive" class="stream-progress-panel">
+                    <el-row :gutter="20">
+                      <el-col :span="12">
+                        <div class="progress-label">
+                          <span>生成进度</span>
+                          <span class="progress-value">{{ streamProgress }}% ({{ streamGeneratedCount.toLocaleString() }} / {{ generateCount.toLocaleString() }})</span>
+                        </div>
+                        <el-progress :percentage="streamProgress" :stroke-width="20" status="success" />
+                      </el-col>
+                      <el-col :span="12">
+                        <div class="progress-label">
+                          <span>传输状态</span>
+                          <span class="progress-value">
+                            <el-tag :type="streamActive ? 'success' : 'info'" size="small">
+                              {{ streamActive ? '连接中，持续接收...' : '已断开' }}
+                            </el-tag>
+                          </span>
+                        </div>
+                        <div class="stream-chunk-info">
+                          已接收 {{ streamChunkCount }} 个数据批次，任务ID：{{ streamTaskId }}
+                        </div>
+                      </el-col>
+                    </el-row>
+                  </div>
+
+                  <el-alert
                     v-if="paginationMode === 'server'"
                     type="info"
                     :closable="false"
@@ -381,74 +437,78 @@
                     </template>
                   </el-alert>
 
-                  <div class="preview-stats" v-if="hasDataToDisplay">
-                    <el-row :gutter="20">
-                      <el-col :span="6">
-                        <el-statistic title="当前页数据" :value="currentPageData.length" />
-                      </el-col>
-                      <el-col :span="6">
-                        <el-statistic title="总数据量" :value="displayTotalCount" />
-                      </el-col>
-                      <el-col :span="6">
-                        <el-statistic title="当前页码" :value="currentPage" />
-                      </el-col>
-                      <el-col :span="6">
-                        <el-statistic title="种子值" :value="seed" />
-                      </el-col>
-                    </el-row>
-                    <div class="mode-indicator">
-                      <el-tag :type="paginationMode === 'client' ? 'success' : 'primary'" size="small">
-                        {{ paginationMode === 'client' ? '前端分页模式' : '后端分页模式' }}
-                      </el-tag>
-                      <span v-if="paginationMode === 'client'" class="mode-desc">
-                        已加载全部 {{ generatedData.length.toLocaleString() }} 条数据到本地
-                      </span>
-                      <span v-else class="mode-desc">
-                        按需加载，已加载 {{ currentPageData.length.toLocaleString() }} 条
-                      </span>
+                  <template v-if="hasDataToDisplay">
+                    <div class="preview-stats">
+                      <el-row :gutter="20">
+                        <el-col :span="6">
+                          <el-statistic title="当前页数据" :value="currentPageData.length" />
+                        </el-col>
+                        <el-col :span="6">
+                          <el-statistic title="总数据量" :value="displayTotalCount" />
+                        </el-col>
+                        <el-col :span="6">
+                          <el-statistic title="当前页码" :value="currentPage" />
+                        </el-col>
+                        <el-col :span="6">
+                          <el-statistic title="种子值" :value="seed" />
+                        </el-col>
+                      </el-row>
+                      <div class="mode-indicator">
+                        <el-tag :type="getModeTagType()" size="small">
+                          {{ getModeLabel() }}
+                        </el-tag>
+                        <span v-if="paginationMode === 'client'" class="mode-desc">
+                          已加载全部 {{ generatedData.length.toLocaleString() }} 条数据到本地
+                        </span>
+                        <span v-else-if="paginationMode === 'stream'" class="mode-desc">
+                          流式接收，已收到 {{ generatedData.length.toLocaleString() }} 条，{{ streamActive ? '持续接收中...' : '接收完成' }}
+                        </span>
+                        <span v-else class="mode-desc">
+                          按需加载，已加载 {{ currentPageData.length.toLocaleString() }} 条
+                        </span>
+                      </div>
                     </div>
-                  </div>
 
-                  <div class="table-container" v-if="hasDataToDisplay">
-                    <el-table :data="currentPageData" stripe border style="width: 100%;" max-height="500px">
-                      <el-table-column
-                        v-for="field in modelForm.fields"
-                        :key="field.name"
-                        :prop="field.name"
-                        :label="field.label || field.name"
-                        min-width="150"
-                        show-overflow-tooltip
-                      >
-                        <template #default="{ row }">
-                          <span v-if="row[field.name] === null" class="null-value">null</span>
-                          <span v-else>{{ formatCellValue(row[field.name]) }}</span>
-                        </template>
-                      </el-table-column>
-                    </el-table>
+                    <div class="table-container">
+                      <el-table :data="currentPageData" stripe border style="width: 100%;" max-height="500px">
+                        <el-table-column
+                          v-for="field in modelForm.fields"
+                          :key="field.name"
+                          :prop="field.name"
+                          :label="field.label || field.name"
+                          min-width="150"
+                          show-overflow-tooltip
+                        >
+                          <template #default="{ row }">
+                            <span v-if="row[field.name] === null" class="null-value">null</span>
+                            <span v-else>{{ formatCellValue(row[field.name]) }}</span>
+                          </template>
+                        </el-table-column>
+                      </el-table>
 
-                    <div v-if="loadingPage" class="loading-overlay">
-                      <el-skeleton :rows="5" animated />
+                      <div v-if="loadingPage" class="loading-overlay">
+                        <el-skeleton :rows="5" animated />
+                      </div>
+                      <div v-else>
+                        <el-pagination
+                          v-model:current-page="currentPage"
+                          v-model:page-size="pageSize"
+                          :page-sizes="paginationMode === 'client' ? [10, 20, 50, 100] : [10, 20, 50, 100, 200, 500]"
+                          :total="displayTotalCount"
+                          :disabled="loadingPage"
+                          layout="total, sizes, prev, pager, next, jumper"
+                          class="pagination"
+                          @size-change="onPageSizeChange"
+                          @current-change="onPageChange"
+                        />
+                      </div>
                     </div>
-                    <div v-else>
-                      <el-pagination
-                        v-model:current-page="currentPage"
-                        v-model:page-size="pageSize"
-                        :page-sizes="paginationMode === 'client' ? [10, 20, 50, 100] : [10, 20, 50, 100, 200, 500]"
-                        :total="displayTotalCount"
-                        :disabled="loadingPage"
-                        layout="total, sizes, prev, pager, next, jumper"
-                        class="pagination"
-                        @size-change="onPageSizeChange"
-                        @current-change="onPageChange"
-                      />
-                    </div>
-                  </div>
+                  </template>
 
                   <el-empty
-                    v-else-if="paginationMode === 'server'"
-                    description="点击「开始预览」按钮进入后端分页模式"
+                    v-else
+                    :description="getEmptyDescription()"
                   />
-                  <el-empty v-else description="点击「生成数据」按钮生成数据" />
                 </el-card>
               </div>
             </el-tab-pane>
@@ -479,6 +539,16 @@
                   <p>分页生成 mock 数据</p>
                   <el-input type="textarea" :rows="10" readonly class="code-block"
                     :value="pageApiExample"
+                  />
+                </div>
+
+                <el-divider />
+
+                <div class="api-section">
+                  <h3>流式订阅（推荐大数据量）</h3>
+                  <p>使用 Server-Sent Events 渐进式接收生成的数据，边生成边获取，无需等待全部完成。</p>
+                  <el-input type="textarea" :rows="16" readonly class="code-block"
+                    :value="streamApiExample"
                   />
                 </div>
 

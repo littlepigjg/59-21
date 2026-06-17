@@ -100,6 +100,49 @@ class DataGenerator {
     });
   }
 
+  async generateStream(model, count = 10, options = {}) {
+    if (!model || !model.fields) {
+      throw new Error('无效的数据模型');
+    }
+
+    if (options.seed !== undefined) {
+      this.setSeed(options.seed);
+    }
+
+    const batchSize = options.batchSize || 100;
+    const onProgress = options.onProgress || (() => {});
+    const onChunk = options.onChunk || (() => {});
+    const isCancelled = options.isCancelled || (() => false);
+
+    const results = [];
+    let chunkIndex = 0;
+
+    for (let batchStart = 0; batchStart < count; batchStart += batchSize) {
+      if (isCancelled()) {
+        throw new Error('TASK_CANCELLED');
+      }
+
+      const batchEnd = Math.min(batchStart + batchSize, count);
+      const batch = [];
+
+      for (let i = batchStart; i < batchEnd; i++) {
+        batch.push(this.generateOne(model, i));
+      }
+
+      results.push(...batch);
+
+      onProgress(batchEnd, count);
+      onChunk(batch, chunkIndex);
+      chunkIndex++;
+
+      if (batchEnd < count && options.yieldAfterBatch !== false) {
+        await new Promise(resolve => setImmediate(resolve));
+      }
+    }
+
+    return results;
+  }
+
   generateString(rule, rng) {
     if (rule.options && rule.options.length > 0) {
       return rule.prefix + rng.randomChoice(rule.options) + rule.suffix;
